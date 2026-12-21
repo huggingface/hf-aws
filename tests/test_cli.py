@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from hf_mem import _safetensors
 from hf_mem import estimate as mem_estimate
+from huggingface_hub import constants
 from huggingface_hub.errors import OfflineModeIsEnabled, RemoteEntryNotFoundError
 
 from hf_aws import cli, planning, recipes
@@ -38,6 +39,8 @@ def offline_recipe_source(monkeypatch):
     monkeypatch.setenv("HF_AWS_DISABLE_TELEMETRY", "1")
     monkeypatch.delenv("HF_AWS_RECIPE_SOURCE", raising=False)
     monkeypatch.setattr(recipes, "hf_hub_download", Mock(side_effect=OfflineModeIsEnabled("Offline test")))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(planning.HfApi, "model_info", Mock(return_value=Mock(gated=False, private=False)))
 
 
 def mock_recipe_index(monkeypatch, tmp_path, *rows):
@@ -124,6 +127,89 @@ def test_export_and_dry_run_match_and_exclude_credentials(monkeypatch, capsys, t
     monkeypatch.setenv("API_KEY", "replace-at-execution")
     assert scope["deployment_environment"](plan, "new-token") == deployment_environment(plan, "new-token")
     aws.assert_not_called()
+
+
+@pytest.fixture
+def recipe_model(monkeypatch, tmp_path):
+    model = "example/model"
+    mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        {
+            "model_id": model,
+            "recipe": "standard",
+            "primary": True,
+            "image": "763104351884.dkr.ecr.us-east-1.amazonaws.com/huggingface-vllm:1",
+            "instance_types": ["ml.g6.2xlarge"],
+            "environment": {"SM_VLLM_MODEL": model},
+        },
+    )
+    return model
+
+
+@pytest.mark.parametrize(
+    ("gated", "private", "source", "expected"),
+    [
+        ("manual", False, "default", True),
+        ("auto", False, "default", True),
+        (False, True, "default", True),
+        (False, False, "default", False),
+        ("manual", False, "custom", False),
+        ("manual", False, "generated", True),
+    ],
+)
+def test_deploy_ambient_token(monkeypatch, recipe_model, capsys, gated, private, source, expected):
+    monkeypatch.setenv("HF_TOKEN", "ambient-token")
+    planning.HfApi.model_info.return_value = Mock(gated=gated, private=private)
+    model = "example/without-recipe" if source == "generated" else recipe_model
+    args = ["deploy", model, "--region", "us-east-1", "--json"]
+    if source == "generated":
+        args.extend(["-i", "ml.g6.2xlarge", "--env", "HF_TASK=text-generation"])
+    elif source == "custom":
+        args.extend(["--recipe-source", "hf://datasets/example/recipes"])
+
+    assert invoke(monkeypatch, *args, "--dry-run") == 0
+    preview = capsys.readouterr().out
+    assert "ambient-token" not in preview
+    assert json.loads(preview)["use_hf_token"] is expected
+    apply = Mock(return_value={"status": "Submitted"})
+    monkeypatch.setattr(cli, "apply_plan", apply)
+    assert invoke(monkeypatch, *args) == 0
+    env = deployment_environment(*apply.call_args.args, **apply.call_args.kwargs)
+    if expected:
+        assert env["HF_TOKEN"] == env["HUGGING_FACE_HUB_TOKEN"] == "ambient-token"
+    else:
+        assert "HF_TOKEN" not in env and "HUGGING_FACE_HUB_TOKEN" not in env
+
+
+def test_gated_recipe_export_uses_runtime_login(monkeypatch, tmp_path, recipe_model, capsys):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    login = tmp_path / "token"
+    monkeypatch.setattr(constants, "HF_TOKEN_PATH", str(login))
+    planning.HfApi.model_info.return_value = Mock(gated="manual", private=False)
+    monkeypatch.setattr(cli.boto3, "Session", Mock(return_value=Mock(region_name="us-east-1")))
+    args = ("deploy", recipe_model, "--region", "us-east-1")
+    assert invoke(monkeypatch, *args, "--json") == 1
+    assert "hf auth login" in json.loads(capsys.readouterr().err)["error"]
+    login.write_text("original-login")
+    assert invoke(monkeypatch, *args, "--print-code") == 0
+    script = capsys.readouterr().out
+    assert "original-login" not in script
+    scope = {"__name__": "generated"}
+    exec(compile(script, "deploy.py", "exec"), scope)
+    login.write_text("new-login")
+    env = scope["deployment_environment"](scope["PLAN"], None)
+    assert env["HF_TOKEN"] == env["HUGGING_FACE_HUB_TOKEN"] == "new-login"
+
+
+def test_offline_preview_with_explicit_task_skips_access_lookup(monkeypatch, capsys):
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setenv("HF_TOKEN", "ambient-token")
+    args = ("deploy", "example/model", "-i", "ml.g6.2xlarge", "--env", "HF_TASK=text-generation", "--dry-run")
+    assert invoke(monkeypatch, *args) == 0
+    assert json.loads(capsys.readouterr().out)["use_hf_token"] is False
+    planning.HfApi.model_info.assert_not_called()
 
 
 def test_deploy_loads_hub_recipe_and_exports_resolved_settings(monkeypatch, capsys, tmp_path):

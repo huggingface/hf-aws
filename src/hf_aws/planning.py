@@ -7,13 +7,14 @@ from dataclasses import asdict, dataclass, field
 from importlib.resources import files
 from uuid import uuid4
 
-from huggingface_hub import HfApi, get_token
+from huggingface_hub import HfApi, constants, get_token
 from huggingface_hub.utils import validate_repo_id
 
 from hf_aws.environment import validate_environment
 from hf_aws.errors import AwsError
 from hf_aws.hf_mem import HF_MEM_VERSION, EstimateOptions, InstanceData, InstanceInfo, run_hf_mem_batch
 from hf_aws.recipes import (
+    DEFAULT_RECIPE_SOURCE,
     INSTANCE_TYPE,
     SECRET_NAME,
     default_package,
@@ -243,15 +244,19 @@ def deployment_plan(
             engine_ready_timeout = min(int(timeout), 3600)
         task = task or env.get("HF_TASK") or ("text-generation" if vllm else "unknown")
         server = "vllm" if vllm else "custom"
-    else:
-        if recipe_name is not None:
-            raise AwsError(f"No optimized recipes are available for {model_id}. Check the model ID and recipe source")
+    elif recipe_name is not None:
+        raise AwsError(f"No optimized recipes are available for {model_id}. Check the model ID and recipe source")
+
+    trusted_source = package is None or source == f"{DEFAULT_RECIPE_SOURCE}/recipes.jsonl"
+    if not task or (trusted_source and not use_hf_token and not constants.HF_HUB_OFFLINE):
+        fields = ["gated", "private"] if task else ["gated", "private", "pipeline_tag"]
+        info = HfApi().model_info(model_id, token=token, expand=fields)
+        use_hf_token = use_hf_token or bool(info.gated or info.private)
         if not task:
-            info = HfApi().model_info(model_id, token=token)
             task = info.pipeline_tag or "text-generation"
-            use_hf_token = use_hf_token or bool(info.gated or info.private)
             if info.private is False and info.gated is False:
                 public_model_id = info.id
+    if package is None:
         vllm = task in VLLM_TASKS
 
     if tensor_parallel_size is not None and (not vllm or tensor_parallel_size < 1):
