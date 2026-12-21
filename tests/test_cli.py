@@ -212,6 +212,75 @@ def test_offline_preview_with_explicit_task_skips_access_lookup(monkeypatch, cap
     planning.HfApi.model_info.assert_not_called()
 
 
+def test_preview_credentials_are_restored_only_at_runtime(monkeypatch, recipe_model, capsys):
+    args = (
+        "deploy",
+        recipe_model,
+        "--region",
+        "us-east-1",
+        "--json",
+        "--env",
+        "AUTHORIZATION=Bearer test-auth",
+        "--env",
+        "DATABASE_URL=postgres://user:test-password@localhost/db",
+    )
+    for flag in ("--inspect", "--dry-run", "--print-code"):
+        assert invoke(monkeypatch, *args, flag) == 0
+        output = capsys.readouterr().out
+        assert "test-auth" not in output and "test-password" not in output
+    scope = {"__name__": "generated"}
+    exec(compile(output, "deploy.py", "exec"), scope)
+    monkeypatch.setenv("AUTHORIZATION", "Bearer replacement")
+    monkeypatch.setenv("DATABASE_URL", "postgres://replacement")
+    env = scope["deployment_environment"](scope["PLAN"], None)
+    assert env["AUTHORIZATION"] == "Bearer replacement"
+    assert env["DATABASE_URL"] == "postgres://replacement"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"metrics": [None]},
+        {"metrics": {"suite": "concurrency"}},
+        {"metrics": [{"suite": 1}]},
+        {"metrics": [{"suite": "concurrency", "output_throughput": float("nan")}]},
+        {"measured": "unknown"},
+        {"environment": {"SM_VLLM_MODEL": "other/model"}},
+        {"model_revision": "a", "environment": {"SM_VLLM_REVISION": "b", "SM_VLLM_MODEL": "org/model"}},
+    ],
+)
+def test_invalid_catalog_fails_before_preview(monkeypatch, tmp_path, capsys, invalid):
+    row = dict(
+        model_id="org/model",
+        recipe="bad",
+        primary=True,
+        instance_types=["ml.g6.2xlarge"],
+        image="org/image:1",
+        environment={},
+    )
+    mock_recipe_index(monkeypatch, tmp_path, {**row, **invalid})
+    assert invoke(monkeypatch, "deploy", "org/model", "--inspect", "--json") == 1
+    assert "Invalid recipe index record" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_instance_match_beats_unspecified_primary(monkeypatch, tmp_path, capsys):
+    row = dict(model_id="org/model", image="org/image:1", environment={"SM_VLLM_MODEL": "org/model"})
+    mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        dict(row, recipe="legacy", primary=True, instance_types=[]),
+        dict(row, recipe="fast", primary=False, instance_types=["ml.g6.2xlarge"], model_revision="abcd"),
+    )
+    args = ("deploy", "org/model", "-i", "ml.g6.2xlarge", "--dry-run")
+    assert invoke(monkeypatch, *args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["recipe_name"] == "fast"
+    assert plan["environment"]["SM_VLLM_REVISION"] == "abcd"
+    assert invoke(monkeypatch, *args, "--recipe", "legacy") == 0
+    spec = json.loads(capsys.readouterr().out)["model_package"]["InferenceSpecification"]
+    assert spec["SupportedRealtimeInferenceInstanceTypes"] == ["ml.g6.2xlarge"]
+
+
 def test_deploy_loads_hub_recipe_and_exports_resolved_settings(monkeypatch, capsys, tmp_path):
     model_id = "example/model"
     source = "hf://datasets/example/recipes/configs"

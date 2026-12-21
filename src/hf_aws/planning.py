@@ -146,16 +146,16 @@ class DeploymentPlan:
         del plan["public_model_id"]
         package = plan["model_package"]
         spec = package["InferenceSpecification"]
-        plan["container_secret_environment"] = [
-            sorted(key for key in container.get("Environment", {}) if SECRET_NAME.search(key))
-            for container in spec["Containers"]
-        ]
-        if redact_secrets:
-            for container in spec["Containers"]:
-                if "Environment" in container:
-                    container["Environment"] = {
-                        key: value for key, value in container["Environment"].items() if not SECRET_NAME.search(key)
-                    }
+        plan["container_secret_environment"] = []
+        for container in spec["Containers"]:
+            env = container.get("Environment", {})
+            secrets = sorted(
+                key for key, value in env.items() if SECRET_NAME.search(key) or SECRET_VALUE.search(value)
+            )
+            plan["container_secret_environment"].append(secrets)
+            if redact_secrets:
+                for key in secrets:
+                    del env[key]
         plan["environment"] = spec["Containers"][0].get("Environment", {})
         plan["secret_environment"] = plan["container_secret_environment"][0]
         return plan
