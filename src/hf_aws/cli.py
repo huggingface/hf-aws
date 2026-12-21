@@ -496,7 +496,7 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session, *, telemetry: C
         with display.activity(
             f"Deploying {plan.model_id} to {plan.name} in {plan.region}…", enabled=args.output != "json"
         ):
-            result = apply_plan(plan.request(), token=hub_token(explicit_token))
+            result = apply_plan(plan.request(), token=explicit_token)
         if telemetry is not None:
             telemetry.deployment_outcome = "ready" if plan.wait else "submitted"
         emit_endpoint(args, "SageMaker deployment", result)

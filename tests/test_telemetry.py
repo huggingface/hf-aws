@@ -36,7 +36,6 @@ def model_info(monkeypatch):
     monkeypatch.setattr(planning, "HfApi", Mock(return_value=Mock(model_info=Mock(return_value=info))))
     monkeypatch.setattr(planning, "load_recipes", Mock(return_value={}))
     monkeypatch.setattr(planning, "default_image", Mock(return_value=("vllm", "example/image:1")))
-    monkeypatch.setattr(cli, "hub_token", lambda explicit: explicit)
     return info
 
 

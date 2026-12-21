@@ -61,7 +61,7 @@ hf-aws --help
 
 - Boto3 reads shared profiles, SSO, and environment credentials. `--region` overrides the session region, which falls back to `us-east-1`.
 - Set the execution role with `--role ARN`, `--role-name NAME`, or `SAGEMAKER_ROLE_ARN`, or let the SDK discover it. The caller needs `iam:GetRole` and `iam:PassRole`. The role must trust SageMaker and have access to the container image and model artifacts. [SageMaker execution roles](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html)
-- Accept model access terms on the Hub for gated models. Use a read-scoped token via `hf auth login`, `HF_TOKEN`, or `--token`. The serving container receives the token when needed.
+- Accept model access terms on the Hub for gated models. For generated deployments and the default recipe catalog, the CLI checks model access on the Hub and forwards your `HF_TOKEN` or `hf auth login` token only for gated or private models. Use a read-scoped token. For custom recipes or offline plans, pass `--token` explicitly if the container needs access.
 
 </details>
 
@@ -161,7 +161,7 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --print-code > deploy.py
 ```
 
-Both use the same ModelPackage as deployment and make no AWS service calls. For an offline preview of generated settings, pass an instance type and `--env HF_TASK=text-generation`.
+Both use the same ModelPackage as deployment and make no AWS service calls. For an offline preview of generated settings, set `HF_HUB_OFFLINE=1` and pass an instance type and `--env HF_TASK=text-generation`.
 
 The JSON plan includes the CloudFormation template URL when available. The Python export uses the AWS SDK directly to create the model, endpoint configuration, and endpoint. Previews redact credential-like values. Supply credentials through your environment when running the script.
 
