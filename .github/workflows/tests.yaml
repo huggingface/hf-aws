@@ -21,3 +21,11 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run pytest
       - run: uv build
+      - name: Preview a deployment from the wheel without uv.lock
+        env:
+          HF_HUB_OFFLINE: "1"
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          uv run --isolated --no-project --python "${{ matrix.python }}" --with dist/*.whl \
+            hf-aws deploy acme/small --region us-east-1 --instance-type ml.g6.2xlarge \
+            --env HF_TASK=text-generation --dry-run --json
