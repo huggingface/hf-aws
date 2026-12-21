@@ -508,7 +508,7 @@ def test_model_recipe_comparison_uses_selected_benchmark(monkeypatch, capsys, tm
     mock_recipe_index(
         monkeypatch,
         tmp_path,
-        {**base, "recipe": "legacy", "primary": True},
+        {**base, "recipe": "legacy", "primary": True, "context_length": None},
         {
             **base,
             "recipe": "fast",
