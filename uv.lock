@@ -606,6 +606,7 @@ dependencies = [
     { name = "rich" },
     { name = "rich-argparse" },
     { name = "sagemaker-core" },
+    { name = "six" },
 ]
 
 [package.dev-dependencies]
@@ -622,6 +623,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.9.4,<16" },
     { name = "rich-argparse", specifier = ">=1.7.2,<2" },
     { name = "sagemaker-core", specifier = ">=2.29.0,<3" },
+    { name = "six", specifier = ">=1.17.0,<2" },
 ]
 
 [package.metadata.requires-dev]

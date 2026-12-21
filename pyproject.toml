@@ -14,6 +14,7 @@ dependencies = [
     "rich>=13.9.4,<16",
     "rich-argparse>=1.7.2,<2",
     "sagemaker-core>=2.29.0,<3",
+    "six>=1.17.0,<2",
 ]
 
 [project.urls]
