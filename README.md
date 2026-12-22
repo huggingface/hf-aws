@@ -134,10 +134,10 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --env SM_VLLM_MAX_MODEL_LEN=4096
 ```
 
-- Deployment uses the first recipe marked primary or the first listed recipe. With `--instance-type`, it uses the default if compatible or the sole matching alternative. Choose with `--recipe` when several match. Specify an instance type when the recipe supplies none.
+- Deployment uses the first recipe marked primary or the first listed recipe. With `--instance-type`, it uses the default if it lists that instance or the sole matching alternative. Choose with `--recipe` when several match. For recipes without a hardware list, specify both `--recipe` and `--instance-type`.
 - Override vLLM parallelism with `--tensor-parallel-size`. Repeat `--env KEY=VALUE` as needed. Inline values override env files.
 - Use `--recipe-source` or `HF_AWS_RECIPE_SOURCE` to point to a Hub dataset or directory containing `recipes.jsonl`. Each row identifies a model and recipe and supplies its image, environment, supported instances, and optional benchmark metadata.
-- If a model has no recipe or the default catalog is inaccessible, deployment generates a default ModelPackage. Text generation uses vLLM with one tensor-parallel shard per GPU. Omit `--instance-type` to select the cheapest catalog fit. Invalid recipes or inaccessible explicit catalogs produce errors.
+- If a model has no recipe or the default catalog is inaccessible, deployment generates a default ModelPackage. Text generation uses vLLM with one tensor-parallel shard per GPU. Omit `--instance-type` to select the cheapest catalog fit. Listing recipes, naming a recipe, or selecting a custom catalog requires catalog access. Invalid recipes produce errors.
 - Deploy custom ECR images and S3 artifacts in their own region. Cross-region recipe images use a matching URI from the [SageMaker DLC catalog](https://huggingface.co/datasets/hf-rev/sagemaker-dlcs-uris). If no match exists for the tag or pinned digest, supply a regional image in the recipe or use the source region.
 
 </details>

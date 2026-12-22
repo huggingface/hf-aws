@@ -36,8 +36,10 @@ ECR_REGISTRY = re.compile(
     r"(?:amazonaws\.com(?:\.cn)?|amazonaws\.eu|c2s\.ic\.gov|sc2s\.sgov\.gov|cloud\.adc-e\.uk|csp\.hci\.ic\.gov)/"
 )
 SECRET_NAME = re.compile(
-    r"(?:^|_)TOKEN(?:_|$)|PASSWORD|SECRET|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.IGNORECASE
+    r"(?:^|_)(?:TOKEN|AUTHORIZATION)(?:_|$)|PASSWORD|SECRET|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY",
+    re.IGNORECASE,
 )
+SECRET_VALUE = re.compile(r"(?:\b(?:Bearer|Basic)\s+\S+|://[^/\s?#]*@)", re.IGNORECASE)
 INDEX_METADATA = (
     "recipe",
     "instance",
@@ -109,7 +111,7 @@ def _dataset_index(source: str, token: str | None) -> dict[str, dict[str, Recipe
             if not line.strip():
                 continue
             try:
-                row = json.loads(line)
+                row = json.loads(line, parse_constant=_finite_float, parse_float=_finite_float)
                 _validate_index_row(row)
             except (KeyError, TypeError, ValueError, AwsError) as error:
                 raise AwsError(f"Invalid recipe index record at {location}, line {number}") from error
@@ -128,6 +130,13 @@ def _dataset_index(source: str, token: str | None) -> dict[str, dict[str, Recipe
     return groups
 
 
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Non-finite recipe number")
+    return number
+
+
 def _validate_index_row(row: dict) -> None:
     validate_repo_id(row["model_id"])
     if not RECIPE_NAME.fullmatch(row["recipe"]):
@@ -138,6 +147,25 @@ def _validate_index_row(row: dict) -> None:
         raise ValueError("Invalid container image")
     environment = row["environment"]
     row["environment"] = validate_environment(json.loads(environment) if isinstance(environment, str) else environment)
+    env = row["environment"]
+    for key in ("SM_VLLM_MODEL", "HF_MODEL_ID", "MODEL_ID"):
+        if key in env and env[key] != row["model_id"]:
+            raise ValueError(f"{key} does not match model_id")
+    revision = row.get("model_revision")
+    if revision is not None:
+        if not isinstance(revision, str) or not revision.strip() or "\0" in revision:
+            raise ValueError("Invalid model revision")
+        key = "SM_VLLM_REVISION" if "SM_VLLM_MODEL" in env else "HF_MODEL_REVISION"
+        if env.setdefault(key, revision) != revision:
+            raise ValueError("Conflicting model revisions")
+    if row.get("measured") is not None and not isinstance(row["measured"], dict):
+        raise ValueError("Invalid measurement metadata")
+    metrics = row.get("metrics")
+    if metrics is not None and (
+        not isinstance(metrics, list)
+        or any(not isinstance(metric, dict) or not isinstance(metric.get("suite"), str) for metric in metrics)
+    ):
+        raise ValueError("Invalid benchmark metrics")
     instances = row["instance_types"]
     if not isinstance(instances, list) or any(not INSTANCE_TYPE.fullmatch(item) for item in instances):
         raise ValueError("Invalid instance types")
@@ -163,18 +191,14 @@ def load_recipes(
         source = DEFAULT_RECIPE_SOURCE
     if not source:
         return {}
+    if not implicit:
+        return read_recipe_catalog(source, token).get(model_id, {})
     try:
         return _dataset_index(source, token).get(model_id, {})
-    except RemoteEntryNotFoundError as error:
-        if implicit:
-            return {}
-        raise AwsError(f"No recipes.jsonl found in {source}") from error
-    except (LocalEntryNotFoundError, OfflineModeIsEnabled):
-        if implicit:
-            return {}
-        raise
+    except (RemoteEntryNotFoundError, LocalEntryNotFoundError, OfflineModeIsEnabled):
+        return {}
     except HfHubHTTPError as error:
-        if implicit and _source_unavailable(error):
+        if _source_unavailable(error):
             return {}
         raise
 
@@ -188,7 +212,7 @@ def select_recipe(options: dict[str, RecipeOption], name: str | None, instance_t
 
     primary = next((name for name, recipe in options.items() if recipe.primary), next(iter(options)))
     primary_instances = options[primary].instance_types
-    if instance_type is None or not primary_instances or instance_type in primary_instances:
+    if instance_type is None or instance_type in primary_instances:
         return primary
     matches = [name for name, recipe in options.items() if instance_type in recipe.instance_types]
     if len(matches) == 1:

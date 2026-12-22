@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from huggingface_hub import HfApi
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import HTTPError
 from huggingface_hub.utils import validate_repo_id
 from rich.text import Text
 from rich_argparse import RichHelpFormatter
@@ -444,7 +444,7 @@ def optimized_instance_types(model: str, source: str | None, token: str | None) 
             model_id = re.split(r"[@:]", model, maxsplit=1)[0]
         validate_repo_id(model_id)
         options = load_recipes(model_id, source or DEFAULT_RECIPE_SOURCE, token)
-    except (AwsError, HfHubHTTPError, OSError, ValueError):
+    except (AwsError, HTTPError, OSError, ValueError):
         # Recipe availability is advisory, so an unavailable catalog leaves the estimate usable.
         return None
     return {instance_type for option in options.values() for instance_type in option.instance_types}
@@ -504,7 +504,12 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session, *, telemetry: C
 
 def run_recipe_list(args: argparse.Namespace, *, instance_type: str | None = None) -> None:
     source = configured_recipe_source(args) or DEFAULT_RECIPE_SOURCE
-    catalog = read_recipe_catalog(source, args.token)
+    token = args.token
+    if args.command == "deploy" and args.model_id:
+        validate_repo_id(args.model_id)
+        environment = load_environment(args.env, args.env_file)
+        token = token or environment.get("HF_TOKEN")
+    catalog = read_recipe_catalog(source, token)
     if args.model_id is not None:
         emit_model_recipes(args, source, catalog.get(args.model_id, {}), instance_type=instance_type)
         return
@@ -554,19 +559,6 @@ def recipe_sort_key(row: dict, order_by: str) -> tuple[bool, int | float]:
     return (False, -number if order_by in {"context", "throughput"} else number)
 
 
-def run_model_recipe_list(args: argparse.Namespace) -> None:
-    validate_repo_id(args.model_id)
-    environment = load_environment(args.env, args.env_file)
-    source = configured_recipe_source(args)
-    options = load_recipes(
-        args.model_id,
-        source,
-        args.token or environment.get("HF_TOKEN"),
-        use_default_source=True,
-    )
-    emit_model_recipes(args, source or DEFAULT_RECIPE_SOURCE, options, instance_type=args.instance_type)
-
-
 def emit_model_recipes(
     args: argparse.Namespace, source: str, options: dict[str, RecipeOption], *, instance_type: str | None = None
 ) -> None:
@@ -584,7 +576,7 @@ def emit_model_recipes(
                 "primary": name == default,
                 "recipe_source": option.source,
                 "instances": option.instance_types,
-                "context_tokens": metadata.get("context_length", env.get("SM_VLLM_MAX_MODEL_LEN")),
+                "context_tokens": metadata.get("context_length") or env.get("SM_VLLM_MAX_MODEL_LEN"),
                 "benchmark": benchmark_for_suite(metadata, benchmark_suite),
                 "features": [
                     label
@@ -700,10 +692,7 @@ def run(args: argparse.Namespace, *, telemetry: CommandTelemetry | None = None) 
         path = install_skill(user_scope=args.user_scope, force=args.force)
         emit(args, {"path": str(path)} if args.output == "json" else f"hf-aws skill available at {path}")
     elif args.command == "deploy" and args.list_recipes:
-        if args.model_id:
-            run_model_recipe_list(args)
-        else:
-            run_recipe_list(args, instance_type=args.instance_type)
+        run_recipe_list(args, instance_type=args.instance_type)
     else:
         session = boto3.Session(profile_name=args.profile, region_name=args.region)
         if session.region_name is None:
@@ -776,7 +765,7 @@ def main() -> int:
     telemetry = CommandTelemetry(command_topic(args))
     try:
         exit_code = run(args, telemetry=telemetry) or 0
-    except (AwsError, BotoCoreError, ClientError, HfHubHTTPError, OSError, RuntimeError, ValueError) as error:
+    except (AwsError, BotoCoreError, ClientError, HTTPError, OSError, RuntimeError, ValueError) as error:
         print_error(redact(str(error), getattr(args, "token", None), os.environ.get("HF_TOKEN")), args.output)
         telemetry.finish("failed", error)
         return 1

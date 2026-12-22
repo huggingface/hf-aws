@@ -17,6 +17,7 @@ from hf_aws.recipes import (
     DEFAULT_RECIPE_SOURCE,
     INSTANCE_TYPE,
     SECRET_NAME,
+    SECRET_VALUE,
     default_package,
     image_for_region,
     load_recipes,
@@ -145,16 +146,16 @@ class DeploymentPlan:
         del plan["public_model_id"]
         package = plan["model_package"]
         spec = package["InferenceSpecification"]
-        plan["container_secret_environment"] = [
-            sorted(key for key in container.get("Environment", {}) if SECRET_NAME.search(key))
-            for container in spec["Containers"]
-        ]
-        if redact_secrets:
-            for container in spec["Containers"]:
-                if "Environment" in container:
-                    container["Environment"] = {
-                        key: value for key, value in container["Environment"].items() if not SECRET_NAME.search(key)
-                    }
+        plan["container_secret_environment"] = []
+        for container in spec["Containers"]:
+            env = container.get("Environment", {})
+            secrets = sorted(
+                key for key, value in env.items() if SECRET_NAME.search(key) or SECRET_VALUE.search(value)
+            )
+            plan["container_secret_environment"].append(secrets)
+            if redact_secrets:
+                for key in secrets:
+                    del env[key]
         plan["environment"] = spec["Containers"][0].get("Environment", {})
         plan["secret_environment"] = plan["container_secret_environment"][0]
         return plan
@@ -212,6 +213,8 @@ def deployment_plan(
     task = custom.get("HF_TASK") or None
     use_hf_token = token is not None
     public_model_id = None
+    if recipe_name is not None and use_default_recipe_source and not recipe_source:
+        recipe_source = DEFAULT_RECIPE_SOURCE
     options = load_recipes(model_id, recipe_source, token, use_default_source=use_default_recipe_source)
     package, source = None, "default"
     recipe_metadata = {}
@@ -232,10 +235,16 @@ def deployment_plan(
         env = dict(option.environment)
         if "SM_VLLM_MODEL" in env:
             env.setdefault("SM_VLLM_HOST", "0.0.0.0")
+        if "MODEL_ID" in custom and custom["MODEL_ID"] != model_id:
+            raise AwsError("MODEL_ID must match the requested model")
+        if revision := recipe_metadata.get("model_revision"):
+            key = "SM_VLLM_REVISION" if "SM_VLLM_MODEL" in env else "HF_MODEL_REVISION"
+            if custom.get(key, revision) != revision:
+                raise AwsError(f"{key} must match the recipe revision")
         env.update(custom)
         spec = {
             "Containers": [{"Image": image, "Environment": env}],
-            "SupportedRealtimeInferenceInstanceTypes": supported,
+            "SupportedRealtimeInferenceInstanceTypes": supported or [instance_type],
         }
         package = model_package(name, model_id, spec)
         vllm = "SM_VLLM_MODEL" in env or "vllm" in image.split("/", 1)[-1].split(":", 1)[0]
